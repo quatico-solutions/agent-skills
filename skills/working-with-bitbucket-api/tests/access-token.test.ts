@@ -1,8 +1,10 @@
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test'
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,6 +43,31 @@ const mkdirFor = (dir: string): string => {
   mkdirSync(dir, { recursive: true })
   return dir
 }
+
+/**
+ * The directories a temporary file of bb can land in: the TMPDIR it was given,
+ * the per-user temporary directory (macOS mktemp ignores TMPDIR), and /tmp.
+ */
+const tempDirs = (ownTmp: string): string[] => {
+  const dirs = [ownTmp, tmpdir(), '/tmp']
+  if (process.platform === 'darwin') {
+    dirs.push(execFileSync('getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).trim())
+  }
+  return [...new Set(dirs.map((dir) => dir.replace(/\/+$/, '')))]
+}
+
+/** The regular files directly in `dirs`, changed since `since` (ms), whose content holds the token. */
+const filesHoldingToken = (dirs: string[], since: number): string[] =>
+  dirs.flatMap((dir) => {
+    let names: string[] = []
+    try { names = readdirSync(dir) } catch { return [] }
+    return names.map((name) => path.join(dir, name)).filter((file) => {
+      try {
+        const stat = statSync(file)
+        return stat.isFile() && stat.mtimeMs >= since && stat.size < 1024 * 1024 && readFileSync(file, 'utf8').includes(TOKEN)
+      } catch { return false }
+    })
+  })
 
 describe('bb with an access token', () => {
   let server: MockServer
@@ -274,19 +301,47 @@ describe('bb with an access token', () => {
       return shimDir
     }
 
-    it('Passes no curl argument that holds the token, and leaves no file behind', async () => {
+    it('Passes no curl argument that holds the token, and writes it to no file', async () => {
       server.stub('GET', '/repositories/testws/testrepo/pullrequests', prListOpen)
       const log = path.join(tmp, 'curl-args.log')
       const shimDir = curlShim(log)
       const ownTmp = mkdtempSync(path.join(tmp, 'tmpdir-'))
+      const since = Date.now() - 1000
       const env = tokenOnly(stateDir(), { PATH: `${shimDir}:${bin}:${process.env.PATH ?? ''}`, TMPDIR: ownTmp })
       const result = await bb('pr list', { port: server.port, env })
       assert.equal(result.exitCode, 0, result.stderr)
       for (const call of server.getCalls()) assertBearerOnly(call)
       const args = readFileSync(log, 'utf8')
-      assert.match(args, /^-H\n@/m)
+      assert.match(args, /^-H\n@\/dev\/fd\/3$/m)
       assert.ok(!args.includes(TOKEN.slice(0, 8)), args)
-      assert.deepEqual(readdirSync(ownTmp), [])
+      assert.deepEqual(filesHoldingToken(tempDirs(ownTmp), since), [])
+    })
+
+    it('Leaves no file that holds the token when bb alone is killed mid-request', async () => {
+      // A server that takes the request and never answers, so curl is still
+      // waiting when bb's own process receives SIGTERM.
+      const held: ServerResponse[] = []
+      let arrived: () => void = () => {}
+      const request = new Promise<void>((resolve) => { arrived = resolve })
+      const slow = createServer((_req, res) => { held.push(res); arrived() })
+      await new Promise<void>((resolve) => slow.listen(0, '127.0.0.1', resolve))
+      const port = (slow.address() as AddressInfo).port
+      const ownTmp = mkdtempSync(path.join(tmp, 'tmpdir-'))
+      const since = Date.now() - 1000
+      const bbPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../cli/bb')
+      const env = { HOME: process.env.HOME ?? '', BB_API_URL: `http://127.0.0.1:${port}/mockbb`, ...tokenOnly(stateDir(), { TMPDIR: ownTmp }) }
+      const child = spawn('bash', [bbPath, '-R', 'testws/testrepo', 'api', '/user'], { env, stdio: 'ignore' })
+      const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()))
+      try {
+        await request
+        child.kill('SIGTERM')
+        await exited
+        assert.deepEqual(filesHoldingToken(tempDirs(ownTmp), since), [])
+      } finally {
+        for (const res of held) res.destroy()
+        slow.closeAllConnections()
+        await new Promise<void>((resolve) => slow.close(() => resolve()))
+      }
     })
 
     it('Writes no part of the token to bash -x output', async () => {

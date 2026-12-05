@@ -85,27 +85,27 @@ bb_credential_kind() {
   fi
 }
 
-# The access token's header, in a file only the user can read: curl reads it
-# with -H @file. A header given as an argument would show the token in ps,
-# where curl blanks the password of -u. The file is made once per shell and
-# removed when that shell exits; xtrace is off while it is written.
-BB_BEARER_FILE=""
-bb_bearer_header_file() {
-  [[ -n "$BB_BEARER_FILE" && -f "$BB_BEARER_FILE" ]] && return 0
-  { local xtrace="$-"; set +x; } 2>/dev/null
-  BB_BEARER_FILE="$(mktemp)" || { echo >&2 "error: bb cannot make a temporary file for BB_ACCESS_TOKEN"; exit 1; }
-  trap 'rm -f "$BB_BEARER_FILE"' EXIT
-  chmod 600 "$BB_BEARER_FILE"
-  printf 'Authorization: Bearer %s\n' "$BB_ACCESS_TOKEN" >"$BB_BEARER_FILE"
-  [[ "$xtrace" == *x* ]] && set -x
-  return 0
+# curl with the credential of the request. For an access token, BB_CRED_ARGS
+# holds -H @/dev/fd/3, and fd 3 is a pipe that carries "Authorization: Bearer
+# <token>". A header given as an argument would show the token in ps, where curl
+# blanks the password of -u. The pipe is a process substitution and not a
+# here-string: bash 3.2 backs a here-string with a file in $TMPDIR, and a file
+# outlives a bb that is killed mid-request. printf is a builtin, so the token
+# is on no argv, and xtrace is off where it runs. For an email pair this is
+# plain curl.
+bb_curl() {
+  if [[ "$BB_CRED_KIND" == "access-token" ]]; then
+    curl "$@" 3< <(set +x; printf 'Authorization: Bearer %s\n' "$BB_ACCESS_TOKEN")
+  else
+    curl "$@"
+  fi
 }
 
 # The one place that builds the credential of a request. It sets, in the calling
 # shell: BB_CRED_KIND ("access-token" or "email-pair"), BB_CRED_ID (the value the
 # request guard keys the ledger by: the access token's ledger key, or the email) and
-# BB_CRED_ARGS (the curl arguments that carry the credential). With two
-# arguments, an email and a token, it uses that email pair whatever the
+# BB_CRED_ARGS (the curl arguments that carry the credential, for bb_curl). With
+# two arguments, an email and a token, it uses that email pair whatever the
 # environment holds; `bb auth login` validates the pair it stores that way. With
 # no argument it resolves the credential as described above, and exits 1 with
 # the fix on stderr when the email pair is needed and cannot be found.
@@ -125,8 +125,7 @@ bb_credential() {
     # is traced under bash -x. Empty when no SHA-256 tool exists; the guard
     # then warns and keeps no count, as it does for an email.
     BB_CRED_ID="$(bb_ledger_key access-token)" || BB_CRED_ID=""
-    bb_bearer_header_file
-    BB_CRED_ARGS=(-H "@${BB_BEARER_FILE}")
+    BB_CRED_ARGS=(-H @/dev/fd/3)
     return 0
   fi
   local token email
@@ -820,7 +819,7 @@ bb_api_call() {
   local response http_code err_file hdr_file
   err_file="$(mktemp)"
   hdr_file="$(mktemp)"
-  response="$(curl -sSL -D "$hdr_file" -w "\n%{http_code}" -X "$method" \
+  response="$(bb_curl -sSL -D "$hdr_file" -w "\n%{http_code}" -X "$method" \
     "${BB_CRED_ARGS[@]}" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json" \
@@ -866,7 +865,7 @@ bb_paginate() {
   while [[ -n "$url" ]]; do
     local response http_code body guard_rc
     bb_request_guard "$BB_CRED_KIND" "$BB_CRED_ID" || { guard_rc=$?; rm -f "$hdr_file" "$acc_file" "$err_file"; return "$guard_rc"; }
-    response="$(curl -sSL -D "$hdr_file" -w "\n%{http_code}" -X GET \
+    response="$(bb_curl -sSL -D "$hdr_file" -w "\n%{http_code}" -X GET \
       "${BB_CRED_ARGS[@]}" \
       -H "Accept: application/json" \
       "$url" 2>"$err_file")" || true
@@ -934,7 +933,7 @@ bb_api_raw() {
   local response http_code err_file hdr_file
   err_file="$(mktemp)"
   hdr_file="$(mktemp)"
-  response="$(curl -sSL -D "$hdr_file" -w "\n%{http_code}" -X GET \
+  response="$(bb_curl -sSL -D "$hdr_file" -w "\n%{http_code}" -X GET \
     "${BB_CRED_ARGS[@]}" \
     "$@" \
     "${BB_API}${path}" 2>"$err_file")" || true
@@ -982,7 +981,7 @@ bb_download_upload() {
   local response http_code body err_file hdr_file rc=0
   err_file="$(mktemp)"
   hdr_file="$(mktemp)"
-  response="$(curl -sSL -D "$hdr_file" -w "\n%{http_code}" -X POST \
+  response="$(bb_curl -sSL -D "$hdr_file" -w "\n%{http_code}" -X POST \
     "${BB_CRED_ARGS[@]}" \
     -F "files=@${file};filename=${name}" \
     "${BB_API}/repositories/${ws}/${repo}/downloads" 2>"$err_file")" || true
