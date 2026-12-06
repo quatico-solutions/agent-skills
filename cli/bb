@@ -3313,9 +3313,9 @@ THE ARGUMENT
   component anywhere else is refused without a request.
 
 WHICH URL
-  <path> on the default branch, or on --branch <name> without a slash in <name>:
+  <path> on a branch without a slash in its name, the default branch or --branch <name>:
       .../src/<name>/<path>. It follows the branch: it shows the file as the branch has it when the link is opened.
-  <path> on --branch <name> with a slash in <name> (feature/some-branch):
+  <path> on a branch with a slash in its name (feature/some-branch), the default branch or --branch <name>:
       .../src/<sha>/<path>?at=<name>. It is pinned to the tip of the branch at the moment bb runs and
       does not follow later commits.
   --branch <name> alone: .../branch/<name>

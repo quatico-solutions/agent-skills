@@ -176,6 +176,21 @@ describe('bb browse', () => {
       assert.equal(server.getLastCall().query.format, 'meta')
     })
 
+    it('Pins a path on a default branch with a slash to its tip', async () => {
+      // Given the default branch is release/2.x and the file exists on it
+      server.stub('GET', REPO, { ...repoInfo, mainbranch: { name: 'release/2.x' } })
+      server.stub('GET', `${REPO}/refs/branches/release/2.x`, { name: 'release/2.x', target: { hash: FEATURE_SHA } })
+      stubPath(FEATURE_SHA, 'docs/process.md')
+
+      // When I run bb browse docs/process.md
+      const result = await browse(['docs/process.md'])
+
+      // Then the URL is pinned to the tip, as for --branch with a slash
+      assert.equal(result.exitCode, 0, result.stderr)
+      assert.equal(result.stdout, `${WEB}/src/${FEATURE_SHA}/docs/process.md?at=release%2F2.x\n`)
+      assert.equal(server.getCalls().length, 3)
+    })
+
     for (const arg of ['./docs', '/docs', 'docs/', './docs/']) {
       it(`Drops the slashes of ${arg}`, async () => {
         // Given the directory docs on the default branch
