@@ -3274,14 +3274,27 @@ bb_browse_check_path() {
 }
 
 # Exits unless $4 is in the diff of pull request $3 of $1/$2, as a new or an
-# old path. Reads every page of the diffstat.
+# old path. Reads every page of the diffstat. Sets BB_BROWSE_ANCHOR to the
+# path that names the file's anchor in the diff: Bitbucket names a renamed
+# file only by its new path, so the old path of a rename gives the new path.
+# A deleted file keeps its old path.
 bb_browse_check_pr_path() {
-  local stat
+  local stat anchor
   stat="$(bb_paginate_listing "/repositories/${1}/${2}/pullrequests/${3}/diffstat" 0)" || bb_browse_fail $? "the diff of PR ${3}"
-  if ! printf '%s' "$stat" | jq -e --arg p "$4" 'any(.[]; (.new.path // "") == $p or (.old.path // "") == $p)' > /dev/null 2>&1; then
+  # The trailing "x" keeps the newlines at the end of a path through $(...).
+  anchor="$(printf '%s' "$stat" | jq -j --arg p "$4" '
+    first(.[] | select((.new.path // "") == $p) | $p)
+    // first(.[] | select((.old.path // "") == $p) | (.new.path // $p))
+    // ""' 2>/dev/null; printf x)"
+  anchor="${anchor%x}"
+  if [[ -z "$anchor" ]]; then
     echo >&2 "error: '${4}' is not in the diff of PR ${3}"
     exit 1
   fi
+  if [[ "$anchor" != "$4" ]]; then
+    echo >&2 "note: PR ${3} renames '${4}' to '${anchor}'; the link names the new path"
+  fi
+  BB_BROWSE_ANCHOR="$anchor"
 }
 
 cmd_browse() {
@@ -3322,6 +3335,8 @@ WHICH URL
   --commit <sha> with a path: .../src/<sha>/<path>. Pinned to that commit. Without a path: .../commits/<sha>
   --pr <number> with a path: .../pull-requests/<number>/diff#chg-<path>. It follows the pull request and
       shows its current diff while the pull request is open. The path must be in that diff.
+      The old path of a renamed file gives the anchor of its new path, the only one Bitbucket has,
+      with a note on stderr. A deleted file keeps its old path.
       Without a path: .../pull-requests/<number>
 
 CHECKS
@@ -3456,7 +3471,7 @@ HELP
       url="${base}/pull-requests/${pr}"
     else
       bb_browse_check_pr_path "$ws" "$repo" "$pr" "$path"
-      url="${base}/pull-requests/${pr}/diff#chg-${enc_path}"
+      url="${base}/pull-requests/${pr}/diff#chg-$(bb_web_encode "$BB_BROWSE_ANCHOR" path)"
     fi
   elif [[ -n "$branch" || -n "$path" ]]; then
     if [[ -z "$branch" ]]; then
