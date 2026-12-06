@@ -1,5 +1,17 @@
 # @quatico-solutions/agent-skills
 
+## 3.23.1
+
+### Patch Changes
+
+- [#150](https://github.com/quatico-solutions/agent-skills/pull/150) [`93b0f64`](https://github.com/quatico-solutions/agent-skills/commit/93b0f6432455e967a8b8a230d81e8f7dad4fe601) Thanks [@eins78](https://github.com/eins78)! - bb: `bb browse <old path> --pr <n>` for a renamed file links the anchor of the new path, the only anchor Bitbucket gives a renamed file, and notes the rename on stderr
+
+  <!--
+  bumps:
+    skills:
+      working-with-bitbucket-api: patch
+  -->
+
 ## 3.23.0
 
 ### Minor Changes
