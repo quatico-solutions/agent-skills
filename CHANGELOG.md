@@ -1,5 +1,25 @@
 # @quatico-solutions/agent-skills
 
+## 3.23.0
+
+### Minor Changes
+
+- [#141](https://github.com/quatico-solutions/agent-skills/pull/141) [`cba5707`](https://github.com/quatico-solutions/agent-skills/commit/cba5707d8f0a90134331d03084ddbe3d0dd96623) Thanks [@jwloka](https://github.com/jwloka)! - bb: a workspace, project or repository access token in `BB_ACCESS_TOKEN` is sent as `Authorization: Bearer`, wins over `BB_EMAIL`/`BB_TOKEN` with no fallback, and has its own request count and pause; `bb whoami` and `bb rate-limit` name it
+
+  <!--
+  bumps:
+    skills:
+      working-with-bitbucket-api: minor
+  -->
+
+- [#149](https://github.com/quatico-solutions/agent-skills/pull/149) [`a1dad90`](https://github.com/quatico-solutions/agent-skills/commit/a1dad904684228d88801d17cb10e255eb67246d8) Thanks [@eins78](https://github.com/eins78)! - bb: `bb browse` prints or opens the web URL of a repository, file, branch, commit or PR after checking that the path and the ref exist
+
+  <!--
+  bumps:
+    skills:
+      working-with-bitbucket-api: minor
+  -->
+
 ## 3.22.3
 
 ### Patch Changes
