@@ -441,17 +441,82 @@ describe('bb browse', () => {
       assert.equal(server.getLastCall().query.pagelen, '100')
     })
 
-    it('Accepts a path that is only the old path of a deleted or renamed file', async () => {
-      // Given pull request 42 deletes docs/removed.md and renames docs/before.md
-      server.stub('GET', DIFFSTAT, diffstat({ old: 'docs/removed.md' }, { old: 'docs/before.md', new: 'docs/after.md' }))
+    it('Links a deleted file by its old path', async () => {
+      // Given pull request 42 deletes docs/removed.md
+      server.stub('GET', DIFFSTAT, diffstat({ old: 'docs/removed.md' }))
 
-      // When I link both old paths
-      const deleted = await browse(['--pr', '42', 'docs/removed.md'])
-      const renamed = await browse(['--pr', '42', 'docs/before.md'])
+      // When I link it
+      const result = await browse(['--pr', '42', 'docs/removed.md'])
 
-      // Then bb accepts them
-      assert.equal(deleted.stdout, `${WEB}/pull-requests/42/diff#chg-docs/removed.md\n`)
-      assert.equal(renamed.stdout, `${WEB}/pull-requests/42/diff#chg-docs/before.md\n`)
+      // Then the anchor is the old path, the only path the file has in the diff
+      assert.equal(result.exitCode, 0, result.stderr)
+      assert.equal(result.stdout, `${WEB}/pull-requests/42/diff#chg-docs/removed.md\n`)
+      assert.equal(result.stderr, '')
+    })
+
+    it('Links the new path for the old path of a renamed file and says so', async () => {
+      // Given pull request 42 renames docs/before.md to docs/after.md
+      server.stub('GET', DIFFSTAT, diffstat({ old: 'docs/before.md', new: 'docs/after.md' }))
+
+      // When I link either path
+      const byOld = await browse(['--pr', '42', 'docs/before.md'])
+      const byNew = await browse(['--pr', '42', 'docs/after.md'])
+
+      // Then both links name the new path, because Bitbucket's anchor of a renamed file is the new path
+      assert.equal(byOld.exitCode, 0, byOld.stderr)
+      assert.equal(byOld.stdout, `${WEB}/pull-requests/42/diff#chg-docs/after.md\n`)
+      assert.match(byOld.stderr, /^note: PR 42 renames 'docs\/before\.md' to 'docs\/after\.md'; the link names the new path$/m)
+      assert.equal(byNew.stdout, `${WEB}/pull-requests/42/diff#chg-docs/after.md\n`)
+      assert.equal(byNew.stderr, '')
+    })
+
+    it('Links a path as it is when it is the new path of one file and the old path of another', async () => {
+      // Given pull request 42 renames docs/a.md to docs/b.md and docs/c.md to docs/a.md
+      server.stub('GET', DIFFSTAT, diffstat({ old: 'docs/a.md', new: 'docs/b.md' }, { old: 'docs/c.md', new: 'docs/a.md' }))
+
+      // When I link docs/a.md
+      const result = await browse(['--pr', '42', 'docs/a.md'])
+
+      // Then the anchor is docs/a.md, the file that now has that path
+      assert.equal(result.stdout, `${WEB}/pull-requests/42/diff#chg-docs/a.md\n`)
+      assert.equal(result.stderr, '')
+    })
+
+    it('Encodes the new path of a renamed file in the anchor', async () => {
+      // Given pull request 42 renames a file to a name with a space
+      server.stub('GET', DIFFSTAT, diffstat({ old: 'docs/old.md', new: 'docs/new name.md' }))
+
+      // When I link the old path
+      const result = await browse(['--pr', '42', 'docs/old.md'])
+
+      // Then the anchor carries the new path, percent-encoded
+      assert.equal(result.stdout, `${WEB}/pull-requests/42/diff#chg-docs/new%20name.md\n`)
+    })
+
+    it('Prints no control character of a new path in the note', async () => {
+      // Given pull request 42 renames a file to a name with an escape sequence and a C1 control character
+      server.stub('GET', DIFFSTAT, diffstat({ old: 'docs/old.md', new: 'docs/\u001b[2J\u009bx.md' }))
+
+      // When I link the old path
+      const result = await browse(['--pr', '42', 'docs/old.md'])
+
+      // Then the note shows "?" for each control character, and the URL carries them percent-encoded
+      assert.equal(result.exitCode, 0, result.stderr)
+      assert.match(result.stderr, /renames 'docs\/old\.md' to 'docs\/\?\[2J\?x\.md'/)
+      assert.doesNotMatch(result.stderr, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
+      assert.equal(result.stdout, `${WEB}/pull-requests/42/diff#chg-docs/%1B%5B2J%C2%9Bx.md\n`)
+    })
+
+    it('Keeps a newline at the end of a path in the anchor', async () => {
+      // Given pull request 42 changes a file whose name ends in a newline, and one with the same name without it
+      server.stub('GET', DIFFSTAT, diffstat({ new: 'docs/process.md\n' }, { new: 'docs/process.md' }))
+
+      // When I link the name with the newline
+      const result = await bb(['browse', '--pr', '42', 'docs/process.md\n', '-n'], { port: server.port })
+
+      // Then the anchor carries %0A
+      assert.equal(result.exitCode, 0, result.stderr)
+      assert.equal(result.stdout, `${WEB}/pull-requests/42/diff#chg-docs/process.md%0A\n`)
     })
 
     it('Reads every page of the diffstat', async () => {
