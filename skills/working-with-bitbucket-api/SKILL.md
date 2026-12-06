@@ -1,6 +1,6 @@
 ---
 name: working-with-bitbucket-api
-description: "Bitbucket Cloud API via `bb` CLI. Handles all PR operations (list, view, create, edit, comment, approve, merge), image uploads (via the Downloads area), and source browsing (ls, cat, branches, tags, commits, diff) including markdown descriptions. Browser only for SSO-gated pages. Triggers: bitbucket, bitbucket API, bb, PR list, PR view, PR comments, create PR, make PR, open PR, new PR, draft PR, merge PR, approve PR, close PR, decline PR, PR review, PR feedback, push and PR, upload image to PR, attach screenshot, bitbucket repo, bitbucket remote, source browse, list branches, list tags, file contents, browse repo."
+description: "Bitbucket Cloud API via `bb` CLI. Handles all PR operations (list, view, create, edit, comment, approve, merge), image uploads (via the Downloads area), source browsing (ls, cat, branches, tags, commits, diff), and web links to files, branches, commits and PRs (browse), including markdown descriptions. Browser only for SSO-gated pages. Triggers: bitbucket, bitbucket API, bb, PR list, PR view, PR comments, create PR, make PR, open PR, new PR, draft PR, merge PR, approve PR, close PR, decline PR, PR review, PR feedback, push and PR, upload image to PR, attach screenshot, bitbucket repo, bitbucket remote, source browse, list branches, list tags, file contents, browse repo, bb browse, bitbucket link, bitbucket URL, link to file, link to PR."
 compatibility: claude-code, cursor
 license: MIT
 metadata:
@@ -100,6 +100,7 @@ Need to interact with Bitbucket?
 ├── List/resolve tasks? → bb pr tasks
 ├── Attach an image to a PR comment? → bb pr comment <id> --image <file>
 ├── Upload a file to the repo? → bb download upload <file>
+├── Link to a file, branch, commit or PR in a doc, ticket or PR description? → bb browse … -n
 ├── Rate limited, or how many requests did bb send in the last hour? → bb rate-limit
 ├── Raw API call? → bb api <path>
 └── SSO-gated page? → Browser (last resort)
@@ -140,8 +141,8 @@ Create an API token at https://id.atlassian.com/manage-profile/security/api-toke
 | Scope | Required For |
 |-------|-------------|
 | **read:user:bitbucket** | `bb whoami` |
-| **read:repository:bitbucket** | `bb pr list`, `bb pr view`, `bb source ls/cat` |
-| **read:pullrequest:bitbucket** | `bb pr list`, `bb pr view --comments` |
+| **read:repository:bitbucket** | `bb pr list`, `bb pr view`, `bb source ls/cat`, `bb browse <path>` |
+| **read:pullrequest:bitbucket** | `bb pr list`, `bb pr view --comments`, `bb browse --pr <n> <path>` |
 | **write:pullrequest:bitbucket** | `bb pr create`, `bb pr edit`, `bb pr comment`, `bb pr review`, `bb pr merge`, `bb pr close`, `bb pr tasks --resolve/--reopen` |
 | **write:repository:bitbucket** | `bb source ls/cat/branches/tags` (private repos) |
 
@@ -183,6 +184,28 @@ bb pr list --head feature/login --state merged  # the PR of one branch, in one r
 
 `bb source search` is removed: Bitbucket Cloud deprecated code search (CHANGE-3167) and answers HTTP 410, so the command exits 1 at once without a request. To find text, run `git grep` in a local clone, or read files with `bb source ls` and `bb source cat`.
 
+### Linking to Bitbucket (`browse`)
+
+`bb browse` prints the web URL of a repository, a file, a branch, a commit or a PR, like `gh browse`. Whenever you write a Bitbucket link into a document, a ticket or a PR description, run `bb browse … -n` and paste its output. Do not build the URL by hand: `bb` encodes the path, checks that the path and the branch exist, and prints no URL when a check fails. Always pass `-n`: without it, `bb browse` opens the URL in the browser of the person who runs it.
+
+```bash
+bb browse -n                                     # the repository
+bb browse docs/process.md -n                     # a file on the default branch
+bb browse docs/process.md --branch develop -n    # a file on another branch
+bb browse --branch feature/some-branch -n        # the branch itself
+bb browse docs/process.md --commit 3f9a1c0 -n    # a file at one commit
+bb browse 3f9a1c0 -n                             # a commit
+bb browse 42 -n                                  # a PR
+bb browse src/main.ts --pr 42 -n                 # a file in the diff of a PR
+```
+
+- A link to a path on the default branch, or on a branch whose name has no slash, follows the branch: it shows the file as the branch has it when the reader opens the link.
+- A branch name with a slash (`feature/some-branch`) gives a link pinned to the tip of the branch at the moment `bb` runs, in the form `src/<sha>/<path>?at=<name>`. It does not follow later commits. `--commit <sha>` pins a link on purpose.
+- `--pr <n>` with a path gives the link into the PR diff. It stays current while the PR is open, so use it for a file that the PR changes.
+- Without `--branch`, `--commit` or `--pr`, an argument of only digits is a PR, an argument of 7 to 40 lowercase hex characters is a commit, and anything else is a path. With one of the three flags, the argument is always a path, so `--branch develop 42` links a file named `42`. The three flags exclude each other.
+- When the path is not on the branch, not at the commit or not in the PR diff, `bb` exits 1, prints the reason on stderr and prints nothing on stdout. Fix the path or the ref. Do not fall back to a hand-built URL. Exit 75 means rate limited, as for every command.
+- Requests: 3 for a path on the default branch, 2 for `--branch` with a path, 1 for `--branch` alone, 1 for `--commit` with a path, 1 per page of the diffstat for `--pr` with a path, and 0 for every other form. The forms with 0 requests need no credentials.
+
 ### Targeting another repository (`-R`)
 
 By default `bb` auto-detects the workspace/repo from the current directory's `origin` remote. To operate on a **different** repo — or from a directory that is not a Bitbucket checkout at all — pass `-R workspace/repo`:
@@ -222,7 +245,7 @@ bb rate-limit --json   # {"requests": 12, "ceiling": 800, "paused_until": null, 
 
 During a pause, a line reads `paused until HH:MM:SSZ (in N s)`. When the last hour holds at least as many requests as the ceiling, a line reads `next request at HH:MM:SSZ (in N s)`; with both, the pause line comes first. With `BB_HOURLY_LIMIT=0`, the first line reads `requests in the last hour: 12 (no ceiling)` and `ceiling` is `null`. `paused_until` is epoch seconds or `null`. `wait_seconds` is the time until the next request can go out, `0` when it can now. The exit status is 75 while `bb` would refuse a request and 0 otherwise. `bb rate-limit` prints on stdout; a command that `bb` refuses prints its message on stderr.
 
-On exit 75, wait until the time that stderr names, and do not retry in a loop: until then, `bb` refuses every call without sending it. At the ceiling, that time frees one request, and a command can send more than one: one request per page of a listing, one per pull request with `--json checks`, and two for `source cat`. Wait until the ceiling minus the count that `bb rate-limit` shows is at least the number of requests the command sends. A listing that is refused on any page prints no rows, and the requests of the pages it read stay spent.
+On exit 75, wait until the time that stderr names, and do not retry in a loop: until then, `bb` refuses every call without sending it. At the ceiling, that time frees one request, and a command can send more than one: one request per page of a listing, one per pull request with `--json checks`, two for `source cat`, and for `browse` three with a path on the default branch, two with `--branch` and a path, one with `--commit` and a path, one per page of the diffstat with `--pr` and a path, and none for the other forms. Wait until the ceiling minus the count that `bb rate-limit` shows is at least the number of requests the command sends. A listing that is refused on any page prints no rows, and the requests of the pages it read stay spent.
 
 The person sets `BB_HOURLY_LIMIT` and `BB_STATE_DIR`. An agent never sets them, and never deletes or edits a file in the state directory, to get past a refusal.
 

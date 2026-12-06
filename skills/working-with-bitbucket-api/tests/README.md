@@ -12,6 +12,7 @@ Each test spawns `bb` as a real subprocess, pointed at a local mock server. Two 
 Tests do **not** cover:
 
 - **Real macOS Keychain writes** — `auth login` is tested with a `security` shim (`fixtures/bin/security`) so the success path never touches the developer's real Keychain
+- **A real browser** — `browse` without `-n` is tested with `open` and `xdg-open` shims, so the suite never opens a tab on the developer's machine
 - **Interactive prompts** — `auth login` without a tty (the email/token/browser prompts) is out of reach of the subprocess harness; only the non-interactive (`--email` + piped token) path is exercised
 - **Git remote auto-detection** — bypassed with the `-R` flag, except in `remote-detection.test.ts`, which runs bb without `-R` in temp git repos
 - Intermediate resolution steps are asserted only where they affect the final request (e.g. default-base resolution, reviewer lookup failure)
@@ -58,6 +59,7 @@ Tests also bypass other external dependencies:
 | Access token | `BB_ACCESS_TOKEN`, sent as Bearer | unset; `access-token.test.ts` sets it per test |
 | Repository | `git remote get-url origin` | `-R testws/testrepo` flag |
 | Keychain write (`auth login`) | `security add-generic-password` | `fixtures/bin/security` shim on `PATH` |
+| Browser (`browse` without `-n`) | `open` on macOS, `xdg-open` elsewhere | `browse.test.ts` puts recording shims for both first on `PATH`; every other `browse` test passes `-n` |
 
 This means tests need only `curl`, `jq`, and standard POSIX tools — no git repo, no Keychain, no network.
 

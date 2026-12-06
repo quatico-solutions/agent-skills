@@ -3191,6 +3191,284 @@ HELP
   fi
 }
 
+# --- Subcommands: browse -----------------------------------------------------
+
+# Percent-encode $1 for a web URL. With "path" as $2 the slashes stay literal,
+# which is how Bitbucket writes a file path and a branch name in a web URL;
+# without it "/" becomes %2F, as it must in a query value.
+bb_web_encode() {
+  local enc
+  enc="$(printf '%s' "$1" | jq -sRr @uri)" || return $?
+  if [[ "${2:-}" == "path" ]]; then
+    enc="${enc//%2F//}"
+  fi
+  printf '%s' "$enc"
+}
+
+# $1 without leading "./" and "/" and without trailing "/".
+bb_browse_clean_path() {
+  local p="$1"
+  while :; do
+    case "$p" in
+      ./*) p="${p#./}" ;;
+      /*)  p="${p#/}" ;;
+      *)   break ;;
+    esac
+  done
+  while [[ "$p" == */ ]]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
+# A request of `bb browse` failed and bb_api_call or bb_paginate has printed
+# its own line. A rate limit (75) needs nothing more: that line holds the time
+# at which bb sends again. Any other failure gets one line that names what the
+# request was for. Exits with the status of the failed request. Call it in the
+# main shell, never inside $(...).
+bb_browse_fail() {
+  local rc="$1" what="$2"
+  [[ "$rc" -eq 75 ]] || echo >&2 "error: cannot read ${what}"
+  exit "$rc"
+}
+
+# Sets BB_BROWSE_BRANCH to the default branch of $1/$2.
+bb_browse_default_branch() {
+  local body
+  body="$(bb_api_call GET "/repositories/${1}/${2}")" || bb_browse_fail $? "the repository ${1}/${2}"
+  BB_BROWSE_BRANCH="$(printf '%s' "$body" | jq -r '.mainbranch.name // empty' 2>/dev/null)" || BB_BROWSE_BRANCH=""
+  if [[ -z "$BB_BROWSE_BRANCH" ]]; then
+    echo >&2 "error: ${1}/${2} reports no default branch; name one with --branch"
+    exit 1
+  fi
+}
+
+# Sets BB_BROWSE_SHA to the commit that branch $3 of $1/$2 points to.
+bb_browse_branch_tip() {
+  local body enc
+  enc="$(bb_web_encode "$3" path)"
+  body="$(bb_api_call GET "/repositories/${1}/${2}/refs/branches/${enc}")" || bb_browse_fail $? "branch '${3}'"
+  BB_BROWSE_SHA="$(printf '%s' "$body" | jq -r '.target.hash // empty' 2>/dev/null)" || BB_BROWSE_SHA=""
+  if [[ -z "$BB_BROWSE_SHA" ]]; then
+    echo >&2 "error: no branch named '${3}' in ${1}/${2}"
+    exit 1
+  fi
+}
+
+# Exits unless $4 exists (as a file or a directory) at commit $3 of $1/$2. $5
+# names the ref in the error message.
+bb_browse_check_path() {
+  local enc
+  enc="$(bb_web_encode "$4" path)"
+  bb_api_call GET "/repositories/${1}/${2}/src/${3}/${enc}?format=meta" > /dev/null || bb_browse_fail $? "'${4}' on ${5}"
+}
+
+# Exits unless $4 is in the diff of pull request $3 of $1/$2, as a new or an
+# old path. Reads every page of the diffstat.
+bb_browse_check_pr_path() {
+  local stat
+  stat="$(bb_paginate_listing "/repositories/${1}/${2}/pullrequests/${3}/diffstat" 0)" || bb_browse_fail $? "the diff of PR ${3}"
+  if ! printf '%s' "$stat" | jq -e --arg p "$4" 'any(.[]; (.new.path // "") == $p or (.old.path // "") == $p)' > /dev/null 2>&1; then
+    echo >&2 "error: '${4}' is not in the diff of PR ${3}"
+    exit 1
+  fi
+}
+
+cmd_browse() {
+  local arg="" positionals=0 branch="" commit="" pr="" no_browser=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --help|-h)
+        cat <<'HELP'
+Print or open the web URL of a repository, a file, a branch, a commit or a pull request.
+
+USAGE
+  bb browse [<path> | <pr-number> | <commit-sha>] [--branch <name>] [--commit <sha>] [--pr <number>] [-n | --no-browser]
+
+FLAGS
+  --branch <name>   Link <path> on this branch, or the branch itself without a path
+  --commit <sha>    Link <path> at this commit, or the commit itself without a path (7 to 40 lowercase hex characters)
+  --pr <number>     Link <path> in the diff of this pull request, or the pull request itself without a path
+  -n, --no-browser  Print the URL on stdout and open nothing. Agents use this form
+
+The three flags exclude each other. The URL base is https://bitbucket.org/<workspace>/<repo>.
+
+THE ARGUMENT
+  Without --branch, --commit or --pr, one argument is read by its shape: all digits is a pull request,
+  7 to 40 lowercase hex characters is a commit, anything else is a path on the default branch.
+  With --branch, --commit or --pr, the argument is always a path. A file whose name looks like a
+  pull request number or a commit takes --branch <name>, or the form ./<name>.
+  Without an argument and without a flag, the URL is the repository.
+  A leading ./ or / and a trailing / of a path are dropped.
+
+WHICH URL
+  <path> on the default branch, or on --branch <name> without a slash in <name>:
+      .../src/<name>/<path>. It follows the branch: it shows the file as the branch has it when the link is opened.
+  <path> on --branch <name> with a slash in <name> (feature/some-branch):
+      .../src/<sha>/<path>?at=<name>. It is pinned to the tip of the branch at the moment bb runs and
+      does not follow later commits.
+  --branch <name> alone: .../branch/<name>
+  --commit <sha> with a path: .../src/<sha>/<path>. Pinned to that commit. Without a path: .../commits/<sha>
+  --pr <number> with a path: .../pull-requests/<number>/diff#chg-<path>. It follows the pull request and
+      shows its current diff while the pull request is open. The path must be in that diff.
+      Without a path: .../pull-requests/<number>
+
+CHECKS
+  bb checks what it can before it prints a URL, so a link that bb prints points at something that exists:
+  a path must exist on the branch or at the commit, a branch must exist, and a path given with --pr must
+  be in the diff of the pull request. When a check fails, bb prints the reason on stderr, prints no URL
+  on stdout and exits non-zero (75 when Bitbucket rate-limits the request). The repository, a pull request
+  number and a commit given without a path are not checked and cost no request.
+
+REQUESTS
+  default branch and path: 3. --branch and path: 2. --branch alone: 1. --commit and path: 1.
+  --pr and path: 1 per page of the diffstat (100 files). Every other form: 0.
+
+OPENING
+  Without -n, bb opens the URL with `open` on macOS and `xdg-open` elsewhere, and prints
+  "Opening <url> in your browser." on stderr. Stdout stays empty. If that command is missing, bb exits 1.
+
+EXAMPLES
+  bb browse
+  bb browse -n
+  bb browse docs/process.md -n
+  bb browse docs/process.md --branch develop -n
+  bb browse --branch feature/some-branch -n
+  bb browse src/main.ts --commit 3f9a1c0 -n
+  bb browse 42 -n
+  bb browse 3f9a1c0 -n
+  bb browse src/main.ts --pr 42 -n
+  bb browse -R workspace/repo docs/process.md -n
+
+See `bb --help` for global flags (e.g. -R workspace/repo to target another repo).
+HELP
+        exit 0
+        ;;
+      --branch|--commit|--pr)
+        if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+          echo >&2 "error: $1 requires a value"; exit 1
+        fi
+        case "$1" in
+          --branch) branch="$2" ;;
+          --commit) commit="$2" ;;
+          --pr)     pr="$2" ;;
+        esac
+        shift 2
+        ;;
+      -n|--no-browser) no_browser=1; shift ;;
+      -*) echo >&2 "unknown flag: $1"; exit 1 ;;
+      *)
+        positionals=$((positionals + 1))
+        arg="$1"
+        shift
+        ;;
+    esac
+  done
+
+  local flags=0
+  [[ -n "$branch" ]] && flags=$((flags + 1))
+  [[ -n "$commit" ]] && flags=$((flags + 1))
+  [[ -n "$pr" ]] && flags=$((flags + 1))
+  if [[ "$flags" -gt 1 ]]; then
+    echo >&2 "error: --branch, --commit and --pr exclude each other"; exit 1
+  fi
+  if [[ -n "$commit" && ! "$commit" =~ ^[0-9a-f]{7,40}$ ]]; then
+    echo >&2 "error: --commit takes 7 to 40 lowercase hex characters, got '${commit}'"; exit 1
+  fi
+  if [[ -n "$pr" && ! "$pr" =~ ^[0-9]+$ ]]; then
+    echo >&2 "error: --pr takes a pull request number, got '${pr}'"; exit 1
+  fi
+  if [[ "$positionals" -gt 1 ]]; then
+    echo >&2 "error: too many arguments; usage: bb browse [<path> | <pr-number> | <commit-sha>] [--branch <name>] [--commit <sha>] [--pr <number>] [-n]"; exit 1
+  fi
+
+  # With a flag the argument is a path. Without one, its shape decides, and a
+  # pull request or a commit then reads like the same flag.
+  local path=""
+  if [[ "$positionals" -eq 1 ]]; then
+    if [[ "$flags" -eq 0 && "$arg" =~ ^[0-9]+$ ]]; then
+      pr="$arg"
+    elif [[ "$flags" -eq 0 && "$arg" =~ ^[0-9a-f]{7,40}$ ]]; then
+      commit="$arg"
+    else
+      path="$(bb_browse_clean_path "$arg")"
+      if [[ -z "$path" ]]; then
+        echo >&2 "error: the path is empty"; exit 1
+      fi
+    fi
+  fi
+
+  # Look for the opener before the first request, so a machine without one
+  # spends nothing.
+  local opener=""
+  if [[ "$no_browser" -eq 0 ]]; then
+    case "${OSTYPE:-}" in
+      darwin*) opener="open" ;;
+      *)       opener="xdg-open" ;;
+    esac
+    if ! command -v "$opener" > /dev/null 2>&1; then
+      echo >&2 "error: '${opener}' not found, so bb cannot open the browser; use -n to print the URL"; exit 1
+    fi
+  fi
+
+  # A path or a branch needs a request. Resolve the credential here, in the main
+  # shell, so missing credentials end the command with their own one line.
+  if [[ -n "$path" || -n "$branch" ]]; then
+    bb_credential
+  fi
+
+  local ws repo
+  ws="$(bb_workspace)"
+  repo="$(bb_repo)"
+  local base="https://bitbucket.org/${ws}/${repo}"
+  local url="$base" enc_path="" enc_branch=""
+  if [[ -n "$path" ]]; then
+    enc_path="$(bb_web_encode "$path" path)"
+  fi
+
+  if [[ -n "$commit" ]]; then
+    if [[ -z "$path" ]]; then
+      url="${base}/commits/${commit}"
+    else
+      bb_browse_check_path "$ws" "$repo" "$commit" "$path" "commit ${commit}"
+      url="${base}/src/${commit}/${enc_path}"
+    fi
+  elif [[ -n "$pr" ]]; then
+    if [[ -z "$path" ]]; then
+      url="${base}/pull-requests/${pr}"
+    else
+      bb_browse_check_pr_path "$ws" "$repo" "$pr" "$path"
+      url="${base}/pull-requests/${pr}/diff#chg-${enc_path}"
+    fi
+  elif [[ -n "$branch" || -n "$path" ]]; then
+    if [[ -z "$branch" ]]; then
+      bb_browse_default_branch "$ws" "$repo"
+      branch="$BB_BROWSE_BRANCH"
+    fi
+    bb_browse_branch_tip "$ws" "$repo" "$branch"
+    if [[ -z "$path" ]]; then
+      enc_branch="$(bb_web_encode "$branch" path)"
+      url="${base}/branch/${enc_branch}"
+    else
+      bb_browse_check_path "$ws" "$repo" "$BB_BROWSE_SHA" "$path" "branch '${branch}'"
+      enc_branch="$(bb_web_encode "$branch")"
+      if [[ "$branch" == */* ]]; then
+        url="${base}/src/${BB_BROWSE_SHA}/${enc_path}?at=${enc_branch}"
+      else
+        url="${base}/src/${enc_branch}/${enc_path}"
+      fi
+    fi
+  fi
+
+  if [[ "$no_browser" -eq 1 ]]; then
+    printf '%s\n' "$url"
+  else
+    echo >&2 "Opening ${url} in your browser."
+    "$opener" "$url" > /dev/null || {
+      echo >&2 "error: '${opener}' failed; use -n to print the URL"
+      exit 1
+    }
+  fi
+}
+
 # --- Raw API access ----------------------------------------------------------
 
 cmd_api() {
@@ -3560,6 +3838,9 @@ Source:
   source commits [ref] List commits (or show one by SHA)
   source diff <spec>  Compare two refs (or --stat for summary)
 
+Web links:
+  browse [path]       Print or open the web URL of a file, branch, commit or PR (-n prints it)
+
 Rate limit:
   rate-limit          Show the requests of the last hour and any pause (sends no request)
 
@@ -3634,6 +3915,9 @@ Examples:
   bb source commits abc123
   bb source diff main..feature/x
   bb source diff main..feature/x --stat
+  bb browse docs/process.md --branch develop -n
+  bb browse 42 -n
+  bb browse src/main.ts --pr 42 -n
   bb rate-limit
   bb api /repositories/{ws}/{repo}
   bb api /repositories/{ws}/{repo}/pullrequests/42/decline --method POST
@@ -3743,6 +4027,9 @@ case "${1:-help}" in
     ;;
   api)
     shift; cmd_api "$@"
+    ;;
+  browse)
+    shift; cmd_browse "$@"
     ;;
   rate-limit)
     shift; cmd_rate_limit "$@"
