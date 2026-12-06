@@ -3205,7 +3205,9 @@ bb_web_encode() {
   printf '%s' "$enc"
 }
 
-# $1 without leading "./" and "/" and without trailing "/".
+# Sets BB_BROWSE_PATH to $1 without leading "./" and "/" and without trailing
+# "/". It sets a variable and prints nothing, because $(...) would drop the
+# newlines at the end of a file name.
 bb_browse_clean_path() {
   local p="$1"
   while :; do
@@ -3216,7 +3218,17 @@ bb_browse_clean_path() {
     esac
   done
   while [[ "$p" == */ ]]; do p="${p%/}"; done
-  printf '%s' "$p"
+  BB_BROWSE_PATH="$p"
+}
+
+# Succeeds if $1 has a "." or ".." component. curl and the browser resolve
+# such a component, so the request and the link would reach another path or
+# another commit. No file and no branch has one.
+bb_browse_has_dot_component() {
+  case "/${1}/" in
+    */./* | */../*) return 0 ;;
+  esac
+  return 1
 }
 
 # A request of `bb browse` failed and bb_api_call or bb_paginate has printed
@@ -3297,7 +3309,8 @@ THE ARGUMENT
   With --branch, --commit or --pr, the argument is always a path. A file whose name looks like a
   pull request number or a commit takes --branch <name>, or the form ./<name>.
   Without an argument and without a flag, the URL is the repository.
-  A leading ./ or / and a trailing / of a path are dropped.
+  A leading ./ or / and a trailing / of a path are dropped. A path or a branch name with a . or ..
+  component anywhere else is refused without a request.
 
 WHICH URL
   <path> on the default branch, or on --branch <name> without a slash in <name>:
@@ -3376,6 +3389,9 @@ HELP
   if [[ -n "$pr" && ! "$pr" =~ ^[0-9]+$ ]]; then
     echo >&2 "error: --pr takes a pull request number, got '${pr}'"; exit 1
   fi
+  if [[ -n "$branch" ]] && bb_browse_has_dot_component "$branch"; then
+    echo >&2 "error: --branch takes a branch name without a '.' or '..' component, got '${branch}'"; exit 1
+  fi
   if [[ "$positionals" -gt 1 ]]; then
     echo >&2 "error: too many arguments; usage: bb browse [<path> | <pr-number> | <commit-sha>] [--branch <name>] [--commit <sha>] [--pr <number>] [-n]"; exit 1
   fi
@@ -3389,9 +3405,13 @@ HELP
     elif [[ "$flags" -eq 0 && "$arg" =~ ^[0-9a-f]{7,40}$ ]]; then
       commit="$arg"
     else
-      path="$(bb_browse_clean_path "$arg")"
+      bb_browse_clean_path "$arg"
+      path="$BB_BROWSE_PATH"
       if [[ -z "$path" ]]; then
         echo >&2 "error: the path is empty"; exit 1
+      fi
+      if bb_browse_has_dot_component "$path"; then
+        echo >&2 "error: the path has a '.' or '..' component: '${path}'"; exit 1
       fi
     fi
   fi

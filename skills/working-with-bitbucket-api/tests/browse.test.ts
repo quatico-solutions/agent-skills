@@ -545,6 +545,39 @@ describe('bb browse', () => {
       assertRefused(result, /the path is empty/)
       assert.equal(server.getCalls().length, 0)
     })
+
+    const dotPaths: string[][] = [
+      ['../def5678/README.md', '--commit', COMMIT],
+      ['docs/../README.md'],
+      ['docs/./README.md', '--branch', 'develop'],
+      ['src/..', '--pr', '42'],
+      ['.'],
+    ]
+    for (const args of dotPaths) {
+      it(`Refuses a path with a dot component: ${args.join(' ')}`, async () => {
+        // Given files that a resolved ".." would reach
+        stubPath('def5678', 'README.md')
+        stubPath(COMMIT, 'README.md')
+
+        // When the path has a "." or ".." component
+        const result = await browse(args)
+
+        // Then bb exits 1, prints no URL and sends no request
+        assertRefused(result, /the path has a '\.' or '\.\.' component/)
+        assert.equal(server.getCalls().length, 0)
+      })
+    }
+
+    for (const args of [['--branch', '../main'], ['README.md', '--branch', 'feature/../main']]) {
+      it(`Refuses a branch name with a dot component: ${args.join(' ')}`, async () => {
+        // When the branch name has a ".." component
+        const result = await browse(args)
+
+        // Then bb exits 1, prints no URL and sends no request
+        assertRefused(result, /--branch takes a branch name without a '\.' or '\.\.' component/)
+        assert.equal(server.getCalls().length, 0)
+      })
+    }
   })
 
   describe('encoding', () => {
@@ -583,6 +616,20 @@ describe('bb browse', () => {
       // Then the request and the URL carry the percent-encoded bytes
       assert.equal(result.exitCode, 0, result.stderr)
       assert.equal(result.stdout, `${WEB}/src/${COMMIT}/docs/%C3%A4%23.md\n`)
+    })
+
+    it('Keeps a newline at the end of a file name', async () => {
+      // Given a file whose name ends in a newline, and a file with the same name without it
+      stubPath(COMMIT, 'docs/process.md%0A')
+      stubPath(COMMIT, 'docs/process.md')
+
+      // When I link the name with the newline
+      const result = await bb(['browse', 'docs/process.md\n', '--commit', COMMIT, '-n'], { port: server.port })
+
+      // Then the request and the URL carry %0A, so bb checks and links the file with the newline
+      assert.equal(result.exitCode, 0, result.stderr)
+      assert.equal(result.stdout, `${WEB}/src/${COMMIT}/docs/process.md%0A\n`)
+      assert.deepEqual(requests(), [`GET ${REPO}/src/${COMMIT}/docs/process.md%0A`])
     })
 
     it('Encodes a branch name in ?at= with %2F and in /branch/ with slashes', async () => {
