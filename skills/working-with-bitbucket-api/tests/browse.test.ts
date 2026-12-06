@@ -493,6 +493,20 @@ describe('bb browse', () => {
       assert.equal(result.stdout, `${WEB}/pull-requests/42/diff#chg-docs/new%20name.md\n`)
     })
 
+    it('Prints no control character of a new path in the note', async () => {
+      // Given pull request 42 renames a file to a name with an escape sequence and a C1 control character
+      server.stub('GET', DIFFSTAT, diffstat({ old: 'docs/old.md', new: 'docs/\u001b[2J\u009bx.md' }))
+
+      // When I link the old path
+      const result = await browse(['--pr', '42', 'docs/old.md'])
+
+      // Then the note shows "?" for each control character, and the URL carries them percent-encoded
+      assert.equal(result.exitCode, 0, result.stderr)
+      assert.match(result.stderr, /renames 'docs\/old\.md' to 'docs\/\?\[2J\?x\.md'/)
+      assert.doesNotMatch(result.stderr, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
+      assert.equal(result.stdout, `${WEB}/pull-requests/42/diff#chg-docs/%1B%5B2J%C2%9Bx.md\n`)
+    })
+
     it('Keeps a newline at the end of a path in the anchor', async () => {
       // Given pull request 42 changes a file whose name ends in a newline, and one with the same name without it
       server.stub('GET', DIFFSTAT, diffstat({ new: 'docs/process.md\n' }, { new: 'docs/process.md' }))

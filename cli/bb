@@ -3273,6 +3273,13 @@ bb_browse_check_path() {
   bb_api_call GET "/repositories/${1}/${2}/src/${3}/${enc}?format=meta" > /dev/null || bb_browse_fail $? "'${4}' on ${5}"
 }
 
+# Prints $1 with every control character (C0, DEL, C1) replaced by "?", for a
+# message on the terminal. The author of a pull request names its files, and a
+# file name can carry escape sequences.
+bb_browse_printable() {
+  jq -nr --arg s "$1" '$s | explode | map(if . < 32 or (. >= 127 and . < 160) then 63 else . end) | implode'
+}
+
 # Exits unless $4 is in the diff of pull request $3 of $1/$2, as a new or an
 # old path. Reads every page of the diffstat. Sets BB_BROWSE_ANCHOR to the
 # path that names the file's anchor in the diff: Bitbucket names a renamed
@@ -3292,7 +3299,7 @@ bb_browse_check_pr_path() {
     exit 1
   fi
   if [[ "$anchor" != "$4" ]]; then
-    echo >&2 "note: PR ${3} renames '${4}' to '${anchor}'; the link names the new path"
+    echo >&2 "note: PR ${3} renames '$(bb_browse_printable "$4")' to '$(bb_browse_printable "$anchor")'; the link names the new path"
   fi
   BB_BROWSE_ANCHOR="$anchor"
 }
