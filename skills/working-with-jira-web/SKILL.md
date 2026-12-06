@@ -41,6 +41,12 @@ Need to interact with JIRA?
 
 ## Atlassian MCP (Primary)
 
+### Toolset subsets and the no-write fallback
+
+The connected Atlassian MCP may expose only a subset of the table above: read and search tools (`getJiraIssue`, `searchJiraIssuesUsingJql`) without create, update or comment. Check the exposed tool list before planning a create. No `createJiraIssue` means no API path. The site-domain REST API (`<site>.atlassian.net/rest/api/3/...`) answers only from a page with a live SSO session: a fresh tab on the login page returns "Client must be authenticated".
+
+When no write path exists, do not log in yourself: never handle credentials, and do not drive the JIRA editor by hand. Deliver the fully drafted ticket text (title, reproduction, actual and expected behaviour, your analysis) in the thread and tell the requester to paste it into JIRA. Name the blocker together with the work already done.
+
 ### Authentication
 
 1. Run `/mcp` in Claude Code
