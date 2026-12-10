@@ -1,5 +1,17 @@
 # @quatico-solutions/agent-skills
 
+## 3.23.2
+
+### Patch Changes
+
+- [#152](https://github.com/quatico-solutions/agent-skills/pull/152) [`cb4c811`](https://github.com/quatico-solutions/agent-skills/commit/cb4c811f5310ba1c91a9b29d69fa90600ecae913) Thanks [@jwloka](https://github.com/jwloka)! - bb: finds its token over SSH, in tmux and in background processes on macOS. `bb` names the login keychain by path when it reads or stores its credentials, because outside a desktop session `security` searches only the System keychain
+
+  <!--
+  bumps:
+    skills:
+      working-with-bitbucket-api: patch
+  -->
+
 ## 3.23.1
 
 ### Patch Changes
