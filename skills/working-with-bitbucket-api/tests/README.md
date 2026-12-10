@@ -59,6 +59,7 @@ Tests also bypass other external dependencies:
 | Access token | `BB_ACCESS_TOKEN`, sent as Bearer | unset; `access-token.test.ts` sets it per test |
 | Repository | `git remote get-url origin` | `-R testws/testrepo` flag |
 | Keychain write (`auth login`) | `security add-generic-password` | `fixtures/bin/security` shim on `PATH` |
+| Keychain path | `~/Library/Keychains/login.keychain-db`, else `login.keychain` | `auth-keychain.test.ts` puts a recording `security` shim first on `PATH` and a temporary `HOME` |
 | Browser (`browse` without `-n`) | `open` on macOS, `xdg-open` elsewhere | `browse.test.ts` puts recording shims for both first on `PATH`; every other `browse` test passes `-n` |
 
 This means tests need only `curl`, `jq`, and standard POSIX tools — no git repo, no Keychain, no network.
