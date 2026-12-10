@@ -45,13 +45,43 @@ bb_upper() {
 
 # --- Auth -------------------------------------------------------------------
 
+# The login keychain, by path: login.keychain-db, else login.keychain (macOS
+# before 10.12), else nothing. Outside an Aqua session (SSH, tmux started over
+# SSH, a launchd Background session) `security` ignores the user's keychain
+# search list and searches the System keychain only, so a lookup without a path
+# misses the token that `bb auth login` stored, and a write lands elsewhere.
+# Without either file (Linux, CI) bb passes no path and `security` behaves as
+# before.
+bb_keychain() {
+  [[ -n "${HOME:-}" ]] || return 0
+  local kc
+  for kc in "$HOME/Library/Keychains/login.keychain-db" "$HOME/Library/Keychains/login.keychain"; do
+    if [[ -f "$kc" ]]; then
+      printf '%s\n' "$kc"
+      return 0
+    fi
+  done
+}
+
+# `security <args>`, with the login keychain as the trailing keychain argument
+# when bb_keychain names one.
+bb_security() {
+  local kc
+  kc="$(bb_keychain)"
+  if [[ -n "$kc" ]]; then
+    security "$@" "$kc"
+  else
+    security "$@"
+  fi
+}
+
 bb_token() {
   if [[ -n "${BB_TOKEN:-}" ]]; then
     echo "$BB_TOKEN"
     return
   fi
   local token
-  token="$(security find-generic-password -s "com.quatico.bitbucket-cli" -a "token" -w 2>/dev/null)" || {
+  token="$(bb_security find-generic-password -s "com.quatico.bitbucket-cli" -a "token" -w 2>/dev/null)" || {
     echo >&2 "error: no Bitbucket API token found — run: bb auth login, or export BB_TOKEN=<token>"
     exit 1
   }
@@ -63,7 +93,7 @@ bb_email() {
     echo "$BB_EMAIL"
     return
   fi
-  security find-generic-password -s "com.quatico.bitbucket-cli" -a "email" -w 2>/dev/null || {
+  bb_security find-generic-password -s "com.quatico.bitbucket-cli" -a "email" -w 2>/dev/null || {
     echo >&2 "error: no email found — run: bb auth login"
     exit 1
   }
@@ -1359,7 +1389,7 @@ HELP
     # The email pair that bb would send without the access token, if one is set.
     if [[ -n "${BB_TOKEN:-}" || -n "${BB_EMAIL:-}" ]]; then
       ignored="BB_EMAIL/BB_TOKEN env"
-    elif security find-generic-password -s "com.quatico.bitbucket-cli" -a "token" >/dev/null 2>&1; then
+    elif bb_security find-generic-password -s "com.quatico.bitbucket-cli" -a "token" >/dev/null 2>&1; then
       ignored="keychain (com.quatico.bitbucket-cli)"
     fi
     source="BB_ACCESS_TOKEN env"
@@ -1388,7 +1418,8 @@ cmd_auth_login() {
     case "$1" in
       --help|-h)
         cat <<'HELP'
-Log in with an Atlassian API token. Credentials are stored in macOS Keychain.
+Log in with an Atlassian API token. Credentials are stored in the macOS login
+keychain, by path, so bb finds them over SSH, in tmux and in background jobs.
 
 USAGE
   bb auth login [--email <email>]
@@ -1482,12 +1513,12 @@ HELP
   display_name="$(echo "$body" | jq -r '.display_name // "?"')"
 
   # Store in keychain (-U = update if exists, create if not)
-  security add-generic-password -U -s "com.quatico.bitbucket-cli" -a "token" -w "$token" || {
+  bb_security add-generic-password -U -s "com.quatico.bitbucket-cli" -a "token" -w "$token" || {
     echo >&2 "error: failed to store token in keychain"
     echo >&2 "  Try: security unlock-keychain ~/Library/Keychains/login.keychain-db"
     exit 1
   }
-  security add-generic-password -U -s "com.quatico.bitbucket-cli" -a "email" -w "$email" || {
+  bb_security add-generic-password -U -s "com.quatico.bitbucket-cli" -a "email" -w "$email" || {
     echo >&2 "error: failed to store email in keychain"
     echo >&2 "  Try: security unlock-keychain ~/Library/Keychains/login.keychain-db"
     exit 1
